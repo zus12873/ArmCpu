@@ -16,12 +16,16 @@
 //   2 = panel_off=1 + bright-screen adaptive idle (>= 8 ms residency streak, suppressed during active GPU render)
 //   3 = canary: panel_off=1 only, single E-core (CPU 2, zero peripheral SPIs routed)
 //   4 = parked: panel_off=1 only, secondary cores whose bit is set in parked_mask
+//   5 = hybrid: panel_off=1 uses parked_mask (like mode 4); bright screen allows zero-SPI
+//               secondary cores (e.g. X3 CPU7, E-cores CPU1..2) to enter power-down after >= 8 ms streak
+//               while suppressed during active GPU render
 #define ARMCPU_PSCI_MODE_OFF       0u
 #define ARMCPU_PSCI_MODE_PANEL_OFF 1u
 #define ARMCPU_PSCI_MODE_ADAPTIVE  2u
 #define ARMCPU_PSCI_MODE_CANARY    3u
 #define ARMCPU_PSCI_MODE_PARKED    4u
-#define ARMCPU_PSCI_MODE_MAX       ARMCPU_PSCI_MODE_PARKED
+#define ARMCPU_PSCI_MODE_HYBRID    5u
+#define ARMCPU_PSCI_MODE_MAX       ARMCPU_PSCI_MODE_HYBRID
 #define ARMCPU_PSCI_CANARY_CPU     2u
 
 // Safety and residency thresholds matching SM8550 DT min-residency-us (6700..8136 us).
@@ -64,7 +68,7 @@ static inline void armcpu_psci_record_exit(struct armcpu_psci_core *c, uint64_t 
     }
 }
 
-static inline int armcpu_psci_should_enter_ex(
+static inline int armcpu_psci_should_enter_v2(
     const struct armcpu_psci_core *c,
     uint32_t mode,
     uint32_t cpu_id,
@@ -73,16 +77,28 @@ static inline int armcpu_psci_should_enter_ex(
     int sleeping,
     int panel_off,
     int active_gpu_render,
-    uint32_t parked_mask)
+    uint32_t parked_mask,
+    uint32_t spi_mask)
 {
     if (mode == ARMCPU_PSCI_MODE_OFF || !is_secondary || !ready || sleeping || c->disarmed) {
         return 0;
     }
+    const uint32_t cpu_bit = 1u << (cpu_id & 7u);
     if (mode == ARMCPU_PSCI_MODE_PARKED) {
-        if (!panel_off || ((parked_mask & (1u << (cpu_id & 7u))) == 0u)) {
+        if (!panel_off || ((parked_mask & cpu_bit) == 0u)) {
             return 0;
         }
         return c->short_streak < ARMCPU_PSCI_PANEL_OFF_BACKOFF ? 1 : 0;
+    }
+    if (mode == ARMCPU_PSCI_MODE_HYBRID) {
+        if (panel_off) {
+            if ((parked_mask & cpu_bit) == 0u) return 0;
+            return c->short_streak < ARMCPU_PSCI_PANEL_OFF_BACKOFF ? 1 : 0;
+        }
+        if (active_gpu_render || ((spi_mask & cpu_bit) != 0u)) {
+            return 0;
+        }
+        return c->long_streak >= ARMCPU_PSCI_BRIGHT_STREAK ? 1 : 0;
     }
     if (mode == ARMCPU_PSCI_MODE_CANARY) {
         if (cpu_id != ARMCPU_PSCI_CANARY_CPU || !panel_off) return 0;
@@ -95,6 +111,21 @@ static inline int armcpu_psci_should_enter_ex(
         return 0;
     }
     return c->long_streak >= ARMCPU_PSCI_BRIGHT_STREAK ? 1 : 0;
+}
+
+static inline int armcpu_psci_should_enter_ex(
+    const struct armcpu_psci_core *c,
+    uint32_t mode,
+    uint32_t cpu_id,
+    int is_secondary,
+    int ready,
+    int sleeping,
+    int panel_off,
+    int active_gpu_render,
+    uint32_t parked_mask)
+{
+    return armcpu_psci_should_enter_v2(
+        c, mode, cpu_id, is_secondary, ready, sleeping, panel_off, active_gpu_render, parked_mask, 0u);
 }
 
 static inline int armcpu_psci_should_enter(

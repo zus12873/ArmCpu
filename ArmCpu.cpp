@@ -1103,14 +1103,17 @@ boolean_t ArmCpu::psciIdleEnter (cpu_id_t cpu, boolean_t noLocalTimer, boolean_t
   const bool panelOff = (&native_legacy_panel_off != nullptr && __atomic_load_n (&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
   const bool activeGpu = (&sheng_sched_has_active_gpu_render != nullptr && sheng_sched_has_active_gpu_render ());
   const uint32_t parkedMask = __atomic_load_n (&gPsciParkedMask, __ATOMIC_ACQUIRE);
+  const uint32_t spiMask = armcpu_spi_target_mask;
 
-  if (!armcpu_psci_should_enter_ex (&pc, mode, id, self->secondary ? 1 : 0, ready ? 1 : 0, sleeping ? 1 : 0,
-                                    panelOff ? 1 : 0, activeGpu ? 1 : 0, parkedMask)) {
+  if (!armcpu_psci_should_enter_v2 (&pc, mode, id, self->secondary ? 1 : 0, ready ? 1 : 0, sleeping ? 1 : 0,
+                                    panelOff ? 1 : 0, activeGpu ? 1 : 0, parkedMask, spiMask)) {
+    const uint32_t cpuBit = 1U << id;
     const bool eligibleCore = self->secondary &&
         (mode != ARMCPU_PSCI_MODE_CANARY || id == ARMCPU_PSCI_CANARY_CPU) &&
-        (mode != ARMCPU_PSCI_MODE_PARKED || (parkedMask & (1U << id)) != 0);
+        (mode != ARMCPU_PSCI_MODE_PARKED || (parkedMask & cpuBit) != 0) &&
+        (mode != ARMCPU_PSCI_MODE_HYBRID || (panelOff ? ((parkedMask & cpuBit) != 0) : ((spiMask & cpuBit) == 0)));
     if (mode != 0 && eligibleCore && ready && !sleeping &&
-        (panelOff || (mode == ARMCPU_PSCI_MODE_ADAPTIVE && !activeGpu))) {
+        (panelOff || ((mode == ARMCPU_PSCI_MODE_ADAPTIVE || mode == ARMCPU_PSCI_MODE_HYBRID) && !activeGpu))) {
       pc.skip_short = pc.skip_short + 1;
     }
     return FALSE;

@@ -94,6 +94,37 @@ static void test_parked_mode(void)
     CHECK(armcpu_psci_should_enter_ex(&c, ARMCPU_PSCI_MODE_PARKED, 4u, 1, 1, 0, 1, 0, 0xfeu) == 1);
 }
 
+static void test_hybrid_mode(void)
+{
+    struct armcpu_psci_core c;
+    memset(&c, 0, sizeof c);
+    const uint32_t spi_mask = 0x78u; // CPU 3..6 hold peripheral SPIs; CPU 1,2,7 have zero SPIs
+    const uint32_t pcore_mask = 0xf8u;
+
+    // Panel-off behaves identically to MODE_PARKED (only parked_mask cores enter).
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 0u, 0, 1, 0, 1, 0, 0xfeu, spi_mask) == 0);
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 2u, 1, 1, 0, 1, 0, pcore_mask, spi_mask) == 0);
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 3u, 1, 1, 0, 1, 0, pcore_mask, spi_mask) == 1);
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 7u, 1, 1, 0, 1, 0, pcore_mask, spi_mask) == 1);
+
+    // Bright screen: requires >= 2 consecutive >= 8 ms idles, zero SPI bit, and no active GPU render.
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 7u, 1, 1, 0, 0, 0, 0u, spi_mask) == 0);
+    armcpu_psci_record_exit(&c, 10000u);
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 7u, 1, 1, 0, 0, 0, 0u, spi_mask) == 0);
+    armcpu_psci_record_exit(&c, 10000u);
+    // CPU 7 (X3) and CPU 1..2 (A510) have zero SPIs -> allowed on bright screen idle!
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 7u, 1, 1, 0, 0, 0, 0u, spi_mask) == 1);
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 1u, 1, 1, 0, 0, 0, 0u, spi_mask) == 1);
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 2u, 1, 1, 0, 0, 0, 0u, spi_mask) == 1);
+    // CPU 3..6 carry peripheral SPIs -> blocked on bright screen!
+    for (uint32_t cpu = 3u; cpu <= 6u; ++cpu) {
+        CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, cpu, 1, 1, 0, 0, 0, 0u, spi_mask) == 0);
+    }
+    // Active GPU render suppresses all bright-screen PSCI entries (zero gaming jitter).
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 7u, 1, 1, 0, 0, 1, 0u, spi_mask) == 0);
+    CHECK(armcpu_psci_should_enter_v2(&c, ARMCPU_PSCI_MODE_HYBRID, 2u, 1, 1, 0, 0, 1, 0u, spi_mask) == 0);
+}
+
 static void test_residency_predictor(void)
 {
     struct armcpu_psci_core c;
@@ -173,6 +204,7 @@ int main(void)
 {
     test_gates_and_modes();
     test_parked_mode();
+    test_hybrid_mode();
     test_residency_predictor();
     test_accounting_and_auto_disarm();
     printf("armcpu_psci_idle_host: %u checks PASS\n", g_checks);
